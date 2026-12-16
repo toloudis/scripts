@@ -20,6 +20,7 @@ githubs_work = [
     ("AllenCell", "orchestra-figure-viewer"),
     ("AllenCell", "orchestra-planner"),
     ("AllenCell", "program-pipelines"),
+    ("AllenCell", "segmentation-workbench"),
     ("AllenCell", "terraform-platform"),
     ("AllenCell", "tfe-data"),
     ("AllenCell", "timelapse-colorizer"),
