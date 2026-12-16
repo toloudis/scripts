@@ -1,8 +1,11 @@
 import os
 import subprocess
 import sys
+import threading
 import traceback
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 githuburl = "https://github.com/{}/{}.git"
 # githuburl = "git@github.com:{}/{}.git"
@@ -83,40 +86,103 @@ githubs_personal = [
 ]
 
 
-def git_run(cmd_args, work_dir: Path):
+@dataclass(frozen=True)
+class GitResult:
+    success: bool
+    error: Optional[str]
+    stdout: str
+    returncode: Optional[int]
+
+
+def git_run(cmd_args, work_dir: Path, show_output=True):
     if work_dir is None:
         work_dir = "."
     if cmd_args[0] != "git":
         cmd_args.insert(0, "git")
-    #
     try:
-        result = subprocess.run(cmd_args, cwd=work_dir, universal_newlines=True)
-    except (subprocess.CalledProcessError, OSError):
-        return False
-    return result.returncode == 0
+        if show_output:
+            process = subprocess.Popen(
+                cmd_args,
+                cwd=work_dir,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+            )
+            stdout_parts = []
+            stderr_parts = []
+
+            def stream_output(pipe, parts, destination):
+                for line in pipe:
+                    parts.append(line)
+                    print(line, end="", file=destination, flush=True)
+
+            stdout_thread = threading.Thread(
+                target=stream_output,
+                args=(process.stdout, stdout_parts, sys.stdout),
+            )
+            stderr_thread = threading.Thread(
+                target=stream_output,
+                args=(process.stderr, stderr_parts, sys.stderr),
+            )
+            stdout_thread.start()
+            stderr_thread.start()
+            returncode = process.wait()
+            stdout_thread.join()
+            stderr_thread.join()
+            stdout = "".join(stdout_parts)
+            stderr = "".join(stderr_parts)
+        else:
+            result = subprocess.run(
+                cmd_args,
+                cwd=work_dir,
+                capture_output=True,
+                text=True,
+            )
+            returncode = result.returncode
+            stdout = result.stdout
+            stderr = result.stderr
+    except OSError as error:
+        return GitResult(False, str(error), "", None)
+    if returncode != 0:
+        detail = stderr.strip() or stdout.strip()
+        error = detail or f"git exited with status {returncode}"
+        return GitResult(False, error, stdout.strip(), returncode)
+    return GitResult(True, None, stdout.strip(), returncode)
 
 
 def git_clone(repo_dir, remoterepo, parent_dir):
     if not repo_dir.exists():
         repo_dir.mkdir(parents=True, exist_ok=True)
-        cmd_args = ["clone", remoterepo]
-        return git_run(cmd_args, work_dir=parent_dir)
+        cmd_args = ["clone", "--progress", remoterepo]
+        result = git_run(cmd_args, work_dir=parent_dir)
+        return result.success, None, result.error
     else:
         return git_pull(repo_dir, remoterepo, parent_dir)
 
 
 def git_pull(repo_dir, remoterepo, parent_dir):
-    # Get the current branch
     print(repo_dir)
-    return git_run(["pull", "--all"], work_dir=repo_dir)
+    current_branch = git_run(
+        ["symbolic-ref", "--quiet", "--short", "HEAD"],
+        work_dir=repo_dir,
+        show_output=False,
+    )
+    result = git_run(["pull", "--all"], work_dir=repo_dir)
+    if not result.success and current_branch.success:
+        error = f"git pull failed on branch '{current_branch.stdout}':\n{result.error}"
+        return False, None, error
+    return result.success, None, result.error
 
 
 def git_current_branch(repo_dir, remoterepo, parent_dir):
-    return git_run(["rev-parse", "--abbrev-ref", "HEAD"], work_dir=repo_dir)
+    result = git_run(["rev-parse", "--abbrev-ref", "HEAD"], work_dir=repo_dir)
+    return result.success, None, result.error
 
 
 def iterate_git(parent_dir: Path, git_command, githubs):
     failures = []
+    warnings = []
     for i in githubs:
         project = i[0]
         repo = i[1]
@@ -124,12 +190,18 @@ def iterate_git(parent_dir: Path, git_command, githubs):
         remoterepo = githuburl.format(project, repo)
         print(f"\n{project}/{repo}")
         try:
-            result = git_command(repo_dir, remoterepo, parent_dir / project)
-            if result is False:
-                failures.append((f"{project}/{repo}", "git command reported failure"))
+            success, warning, error = git_command(
+                repo_dir, remoterepo, parent_dir / project
+            )
+            if warning:
+                warnings.append((f"{project}/{repo}", warning))
+            if not success:
+                failures.append(
+                    (f"{project}/{repo}", error or "git command reported failure")
+                )
         except Exception as e:
             failures.append((f"{project}/{repo}", str(e)))
-    return failures
+    return failures, warnings
 
 
 # status
@@ -155,17 +227,22 @@ if __name__ == "__main__":
             parent_dir = Path(homedir / "src")
 
         print(f"Parent Dir: {parent_dir}\n\n")
-        # failures = iterate_git(parent_dir, git_current_branch, githubs)
-        failures = iterate_git(parent_dir, git_clone, githubs)
-        # failures = iterate_git(parent_dir, git_pull, githubs)
+        # failures, warnings = iterate_git(parent_dir, git_current_branch, githubs)
+        failures, warnings = iterate_git(parent_dir, git_clone, githubs)
+        # failures, warnings = iterate_git(parent_dir, git_pull, githubs)
 
         print("\n\n=============================================")
         if failures:
             print(f"{len(failures)} repo(s) failed:")
             for name, reason in failures:
-                print(f"  - {name}: {reason}")
+                indented_reason = reason.replace("\n", "\n    ")
+                print(f"  - {name}: {indented_reason}")
         else:
             print("All repos processed successfully.")
+        if warnings:
+            print(f"\n{len(warnings)} warning(s):")
+            for name, reason in warnings:
+                print(f"  - {name}: {reason}")
         print("=============================================")
     except Exception as e:
         print("=============================================")
