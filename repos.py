@@ -13,6 +13,7 @@ githubs_work = [
     ("AllenCell", "agave"),
     ("AllenCell", "aics-lims"),
     ("AllenCell", "aics-tools"),
+    ("AllenCell", "aicsfiles-python"),
     ("AllenCell", "ansible-platform"),
     ("AllenCell", "biofile-segmentation"),
     ("AllenCell", "cell-feature-data"),
